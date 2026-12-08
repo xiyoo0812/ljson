@@ -18,8 +18,11 @@ namespace ljson {
         }
 
         ~yyjson() {
-            clean();
             yyjson_alc_dyn_free(m_alc);
+        }
+
+        void jsonfree(char* json) {
+            m_alc->free(m_alc->ctx, json);
         }
    
         int encode(lua_State* L) {
@@ -37,35 +40,26 @@ namespace ljson {
                 bool numkeyable = luaL_opt(L, lua_toboolean, 2, false);
                 return decode_core(L, buf, len, numkeyable);
             } catch(const std::exception& e) {
-                luaL_error(L, e.what());
+                luaL_error(L, "%s", e.what());
                 return 0;
             }
         }
 
     protected:
-        void clean() {
-            if (m_json) {
-                m_alc->free(m_alc->ctx, m_json);
-                m_json = nullptr;
-            }
-        }
-
         int encode_impl(lua_State* L, yyjson_write_flag flag) {
             try {
                 size_t data_len;
-                bool emy_as_arr = luaL_opt(L, lua_toboolean, 2, false);
+                bool emy_as_arr = luaL_opt(L, lua_toboolean, 3, false);
                 char* json = encode_core(L, flag, emy_as_arr, 1, &data_len);
-                lua_pushlstring(L, json, data_len);
-                clean();
+                push_string(L, json, data_len, 2, clean, &m_alc);
                 return 1;
             } catch(const std::exception& e) {
-                luaL_error(L, e.what());
+                luaL_error(L, "%s", e.what());
                 return 0;
             }
         }
 
         char* encode_core(lua_State* L, yyjson_write_flag flag, bool emy_as_arr, int index, size_t* data_len) {
-            clean();
             yyjson_mut_doc* doc = yyjson_mut_doc_new(m_alc);
             if (!doc) throw lua_exception("json encode memory not enough!");
             yyjson_write_err err;
@@ -74,13 +68,13 @@ namespace ljson {
                 yyjson_mut_doc_free(doc);
                 throw lua_exception("json encode memory not enough!");
             }
-            m_json = yyjson_mut_val_write_opts(val, flag | YYJSON_WRITE_ALLOW_INVALID_UNICODE | YYJSON_WRITE_ALLOW_INF_AND_NAN, m_alc, data_len, &err);
-            if (!m_json){
+            auto json = yyjson_mut_val_write_opts(val, flag | YYJSON_WRITE_ALLOW_INVALID_UNICODE | YYJSON_WRITE_ALLOW_INF_AND_NAN, m_alc, data_len, &err);
+            if (!json){
                 yyjson_mut_doc_free(doc);
                 throw lua_exception(err.msg);
             }
             yyjson_mut_doc_free(doc);
-            return m_json;
+            return json;
         }
 
         int decode_core(lua_State* L, char* buf, size_t len, bool numkeyable) {
@@ -203,9 +197,7 @@ namespace ljson {
                 }
                 else {
                     auto skey = unsafe_yyjson_get_str(key);
-                    if (lua_stringtonumber(L, skey) == 0) {
-                        lua_pushlstring(L, skey, unsafe_yyjson_get_len(key));
-                    }
+                    lua_push_autonum(L, skey, unsafe_yyjson_get_len(key));
                 }
                 decode_one(L, yyjson_obj_iter_get_val(key), numkeyable);
                 lua_rawset(L, -3);
@@ -238,25 +230,29 @@ namespace ljson {
                 break;
             }
         }
+
+    protected:
+        static void* clean(void* ud, void* ptr, size_t osize, size_t nsize) {
+            yyjson_alc* alc = (yyjson_alc*)ud;
+            alc->free(alc->ctx, ptr);
+            return nullptr;
+        }
         
     protected:
-        char* m_json = nullptr;
         yyjson_alc* m_alc = nullptr;
     };
 
     class jsoncodec : public codec_base {
     public:
-        virtual int load_packet(size_t data_len) {
-            if (!m_slice) return 0;
-            m_packet_len = data_len;
-            return data_len;
-        }
-
         virtual uint8_t* encode(lua_State* L, int index, size_t* len) {
             try {
-                return (uint8_t*)m_yyjson->encode_core(L, YYJSON_WRITE_ALLOW_INVALID_UNICODE, m_emy_as_arr, index, len);
+                m_buf->clean();
+                auto json = m_yyjson->encode_core(L, YYJSON_WRITE_ALLOW_INVALID_UNICODE, m_emy_as_arr, index, len);
+                m_buf->push_data((cpbyte)json, *len);
+                m_yyjson->jsonfree(json);
+                return m_buf->data(len);
             } catch(const std::exception& e) {
-                luaL_error(L, e.what());
+                luaL_error(L, "%s", e.what());
                 return nullptr;
             }
         }
